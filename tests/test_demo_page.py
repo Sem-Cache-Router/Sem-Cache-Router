@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -147,7 +150,7 @@ def test_a_failed_answer_can_be_retried_and_a_shared_answer_names_its_model() ->
 
 def test_replies_are_capped_and_the_model_picker_is_locked_while_waiting() -> None:
     common = (STATIC / "js" / "common.js").read_text()
-    assert "max_tokens: maxTokens" in common and "REPLY_LIMIT" in common
+    assert "max_tokens: maxTokens" in common and "maxTokens = replyLimit(model)" in common
     script = (STATIC / "js" / "try.js").read_text()
     assert '$("model").disabled = true' in script and '$("model").disabled = false' in script
     assert '$("model").value = chosenModel()' in script
@@ -156,3 +159,23 @@ def test_replies_are_capped_and_the_model_picker_is_locked_while_waiting() -> No
 def test_the_console_asks_for_short_answers_and_the_page_can_opt_out() -> None:
     common = (STATIC / "js" / "common.js").read_text()
     assert "BREVITY" in common and "brief = true" in common and "brief ? [BREVITY] : []" in common
+
+
+def test_a_hosted_model_gets_more_reply_room_than_a_local_one(tmp_path: Path) -> None:
+    """Gemini thinking models spend the cap on hidden reasoning; 300 left a dozen visible words."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    source = (STATIC / "js" / "common.js").read_text()
+    start, end = source.index("const LOCAL_REPLY_LIMIT"), source.index("// Small local models")
+    module = tmp_path / "limits.mjs"
+    module.write_text(source[start:end] + "\nfor (const m of process.argv.slice(2)) "
+                      "console.log(m + \" \" + replyLimit(m));\n")
+
+    out = subprocess.run(
+        [node, str(module), "llama3.2:1b", "qwen2.5:0.5b", "gemini-3.1-flash-lite", "gpt-4o-mini"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\n")
+
+    assert out[:4] == ["llama3.2:1b 300", "qwen2.5:0.5b 300",
+                       "gemini-3.1-flash-lite 1500", "gpt-4o-mini 1500"]

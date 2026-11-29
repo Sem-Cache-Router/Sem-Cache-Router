@@ -58,7 +58,15 @@ export async function getJSON(url) {
    A 429 carries the wait in its Retry-After header. */
 // A reply is capped so a small model cannot ramble: it finishes sooner, burns fewer tokens,
 // and the gateway's estimate (which prices the reply by this cap) is closer to the truth.
-const REPLY_LIMIT = 300;
+// The cap suits a local model, whose names carry a size tag (llama3.2:1b). A hosted model
+// needs more room: Gemini's thinking models spend part of the cap on reasoning the reader
+// never sees, so 300 leaves a dozen visible words, and a cut off answer reads as a failure.
+const LOCAL_REPLY_LIMIT = 300;
+const HOSTED_REPLY_LIMIT = 1500;
+
+export function replyLimit(model) {
+  return String(model).includes(":") ? LOCAL_REPLY_LIMIT : HOSTED_REPLY_LIMIT;
+}
 
 // Small local models ramble, and on two CPUs every extra sentence is seconds of waiting and
 // tokens burned. The console asks for short answers; API callers are not affected.
@@ -66,7 +74,7 @@ const BREVITY = { role: "system", content: "Answer concisely, in at most four se
 
 export async function send(
   question,
-  { bypass = false, attachments = [], model = chosenModel(), history = [], maxTokens = REPLY_LIMIT, brief = true } = {},
+  { bypass = false, attachments = [], model = chosenModel(), history = [], maxTokens = replyLimit(model), brief = true } = {},
 ) {
   const started = performance.now();
   const result = { question, model, answeredBy: null, status: "error", answer: "", similarity: null, tokens: null,
