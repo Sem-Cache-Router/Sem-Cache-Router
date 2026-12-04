@@ -38,6 +38,11 @@ redis==8.1.0
 # tokens and cached like any prompt. Pure Python, so it installs on 3.14 with no compiler;
 # a PDF is parsed under a size, page and character cap.
 pypdf==7.2.0
+# Pillow decodes uploaded images (so a corrupt one is refused on upload, not at the provider)
+# and shrinks large ones; pypdfium2 draws the pages of a scanned PDF as images, since it has
+# no text to read. Both ship binary wheels, so neither needs a compiler or a system library.
+pillow==13.0.0
+pypdfium2==5.15.2
 
 # Token counting for the rate limiter, which admits a request on an estimate of
 # what it will cost and so needs a count that agrees with the provider's. It

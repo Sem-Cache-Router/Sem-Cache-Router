@@ -7,6 +7,7 @@ import httpx
 from app.config import Settings, get_settings
 from app.models import ChatCompletionRequest, Message, ProviderResponse, Usage
 from app.providers.base import LLMProvider, ProviderError
+from app.providers.vision import openai_messages
 
 Rates = dict[str, dict[str, float]]
 
@@ -84,6 +85,10 @@ class OpenAIClient(LLMProvider):
         # rejects a request field it does not know, and what they stand for is already
         # in the messages.
         payload = request.model_dump(exclude_unset=True, exclude={"attachments"})
+        if request.images:
+            # The pictures are not a request field a vendor knows; they ride inside the
+            # last user message, as an image part beside its text.
+            payload["messages"] = openai_messages(request)
 
         try:
             response = await self.http_client.post(

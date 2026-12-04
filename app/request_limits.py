@@ -136,10 +136,11 @@ def _megabytes(size: int) -> str:
 
 async def _reject(scope: Scope, receive: Receive, send: Send, limit: int) -> None:
     """Answer 413 in the documented error envelope."""
+    what = "File" if scope.get("path") == ATTACHMENT_PATH else "Request body"
     response = error_response(
         413,
         ErrorCode.REQUEST_TOO_LARGE,
-        f"Request body exceeds the limit of {limit} bytes ({_megabytes(limit)}).",
+        f"{what} exceeds the limit of {limit} bytes ({_megabytes(limit)}).",
         request_id(Request(scope)),
     )
     await response(scope, receive, send)

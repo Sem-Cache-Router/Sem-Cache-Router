@@ -41,8 +41,10 @@
           <li><b>The gateway checks who is asking.</b> A key is needed, the request must be a sensible size,
               and the caller must have token budget left. A caller over budget gets a 429 and a time to wait.</li>
           <li><b>Attached files are already read.</b> When you attach a PDF, its text is extracted and its tokens
-              counted. An image's size is read and its tokens estimated. Both are kept for an hour, and the files
-              themselves are never stored.</li>
+              counted; a scanned PDF has no text, so its first pages are drawn as images instead. An image is
+              checked, shrunk to a size a model can use, and its tokens estimated. A vision model is shown the
+              pictures themselves. Only the text and these shrunk pictures are kept, for an hour; the original
+              files are never stored.</li>
           <li><b>Redis looks for the same prompt.</b> The prompt is tidied and fingerprinted, with any attached
               files. The same prompt gets its stored answer back in about a millisecond.</li>
           <li><b>The vector index looks for the same meaning.</b> The prompt becomes a list of numbers and the

@@ -198,7 +198,10 @@ async def _serve(
     # the user asked it is kept, because the semantic tier embeds that.
     attached = await _attach(state, payload)
     payload = payload.model_copy(
-        update={"messages": augment(payload.messages, attached.files)}
+        update={
+            "messages": augment(payload.messages, attached.files),
+            "images": attached.pictures(),      # always set here, so a caller cannot supply it
+        }
     )
 
     # Step 3. Admission control, before anything that costs work. None when the
@@ -386,6 +389,13 @@ async def _attach(state: Any, payload: ChatCompletionRequest) -> Attached:
     because the id is wrong; the message says to upload it again.
     """
     ids = list(dict.fromkeys(payload.attachments))
+    limit = state.settings.max_attachments
+    if len(ids) > limit:
+        raise GatewayError(
+            ErrorCode.INVALID_REQUEST,
+            f"At most {limit} attachments per message; this one names {len(ids)}.",
+            status_code=400,
+        )
     question = _question_of(payload.messages)
     instructions = system_scope(payload.messages)
     if not ids:

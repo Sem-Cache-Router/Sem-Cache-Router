@@ -4,8 +4,9 @@
 # the X-Filename header, so no multipart parser is needed. The gateway works out what
 # the file is from its first bytes, never from what the caller claims, reads a PDF's
 # text or an image's size, counts its tokens, and keeps the result in Redis under the
-# SHA-256 of the file. The same file uploaded twice is the same id. Only the extracted
-# text is kept, never the file, which matters on a host with a small Redis.
+# SHA-256 of the file. The same file uploaded twice is the same id. A PDF's text is kept,
+# never the file. An image is kept, shrunk to a size a model can use, so the model can be
+# shown it; a scanned PDF keeps its first few pages the same way.
 #
 # The chat request then names the ids in `attachments`. Nothing here is served back:
 # the reply says what the file is and what it costs, and the text stays on the gateway.
@@ -65,6 +66,9 @@ async def upload_attachment(request: Request) -> JSONResponse:
             count_tokens=token_counter(request),
             max_pages=settings.max_pdf_pages,
             max_characters=settings.max_pdf_characters,
+            max_side=settings.image_max_side,
+            max_pixels=settings.image_max_pixels,
+            scan_pages=settings.scan_pdf_pages,
         )
     except AttachmentError as exc:
         raise GatewayError(

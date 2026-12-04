@@ -54,6 +54,13 @@ class Message(BaseModel):
     content: str
 
 
+class ImagePart(BaseModel):
+    """One picture to show the model: a MIME type and the base64 of the image itself."""
+
+    mime: str
+    data: str
+
+
 class ChatCompletionRequest(BaseModel):
     """An inbound chat completion request, validated before anything else runs."""
 
@@ -73,7 +80,13 @@ class ChatCompletionRequest(BaseModel):
     # Ids returned by POST /v1/attachments. The files are read at upload, so a chat
     # request stays a short JSON document; what each id stands for is added to the
     # last user message before anything else looks at it.
-    attachments: list[str] = Field(default_factory=list, max_length=5)
+    attachments: list[str] = Field(default_factory=list)
+
+    # The pictures behind those ids, for the provider adapters to send in each vendor's
+    # image format. Set by the gateway only, after the files are loaded, and never read
+    # from the caller's JSON (the route overwrites it) or written back out (exclude), so
+    # it is not part of any cache key or log line; the files' hashes already are.
+    images: list[ImagePart] = Field(default_factory=list, exclude=True)
 
 
 class Usage(BaseModel):

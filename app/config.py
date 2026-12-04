@@ -232,8 +232,14 @@ class Settings(BaseSettings):
     # Uploaded images and PDFs (POST /v1/attachments). The body cap there is larger than
     # for a chat request, since a file is bigger than a question, but it is still a
     # cap: a PDF is parsed on the gateway's CPU, and on a small host that is the
-    # cost to bound. Only the extracted text of a PDF is kept, never the file.
-    max_attachment_bytes: int = Field(default=3_145_728, gt=0)
+    # cost to bound. A PDF's text is kept, never the file; an image is kept (shrunk to
+    # image_max_side) so the model can be shown it; a scanned PDF keeps its first
+    # scan_pdf_pages pages as images.
+    max_attachment_bytes: int = Field(default=20_971_520, gt=0)
+    image_max_side: int = Field(default=1568, ge=64)
+    image_max_pixels: int = Field(default=50_000_000, gt=0)
+    scan_pdf_pages: int = Field(default=3, ge=0)
+    max_attachments: int = Field(default=5, gt=0)
     max_pdf_pages: int = Field(default=30, gt=0)
     max_pdf_characters: int = Field(default=100_000, gt=0)
 

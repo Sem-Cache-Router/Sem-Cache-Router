@@ -13,21 +13,31 @@
 # text, so it is represented by a short description that carries its hash, which
 # puts its identity in the cache key.
 #
-# Why headers are read by hand rather than with Pillow: the gateway needs only the
-# size of an image, and a dependency that decodes pixels would be a large attack
-# surface for the one number needed.
+# The text stand-in is not all a provider gets. The pixels are kept too (see Picture) and
+# travel beside the messages, so a vision model is shown the image in its own vendor's
+# format. A scanned PDF has no text to read, so its first pages are rendered to images
+# and shown the same way.
+#
+# Why a type is decided from the header first and Pillow only afterwards: the header
+# says cheaply what a file claims to be, so anything else is refused without decoding it.
+# Pillow then decodes what passed, which catches a cut off or corrupt file here rather
+# than at the provider, and shrinks a large picture to what a model can use, which keeps
+# a phone photo inside the size cap and Redis. A pixel cap runs before any decoding, so
+# a small file that expands to a huge picture is refused.
 #
 # The image token figure is OpenAI's published tile rule applied to the size of the
-# image. It is an estimate of what a vision model would charge, not what any
-# provider billed, and it is flagged as one everywhere it is shown. The stub and the
-# mock cannot see pixels.
+# image the model is shown. It is an estimate of what a vision model would charge, not
+# what any provider billed, and it is flagged as one everywhere it is shown. The stub
+# and the mock cannot see pixels.
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import math
+import re
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,7 +46,7 @@ from typing import Literal
 from pydantic import BaseModel
 from redis.asyncio import Redis
 
-from app.models import AttachmentTokens, Message
+from app.models import AttachmentTokens, ImagePart, Message
 
 # Counts the tokens of a text and says whether the count is exact (a real tokenizer)
 # or the character rule it falls back to.
@@ -54,6 +64,17 @@ SHORT_SIDE = 768
 
 PDF_MAGIC = b"%PDF-"
 
+# An image already this small, and within the side limit, is kept as uploaded.
+KEEP_BYTES = 1_048_576
+# MPO is a JPEG with extra frames appended, which Nikon and other cameras write; the first
+# frame is an ordinary JPEG, so it is treated as one and re-encoded to drop the rest.
+_MIME = {"PNG": "image/png", "JPEG": "image/jpeg", "MPO": "image/jpeg", "GIF": "image/gif",
+         "WEBP": "image/webp"}
+EXIF_ORIENTATION = 0x0112
+
+# Control characters other than newline and tab, which some fonts leave in extracted text.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
 # How much of a PDF's text is returned to the caller, so a page can show that the file
 # was actually read. The full text stays in the store.
 PREVIEW_CHARACTERS = 600
@@ -68,8 +89,22 @@ class AttachmentError(Exception):
         self.unsupported = unsupported
 
 
+class Picture(BaseModel):
+    """An image as it is shown to a model: base64 bytes, MIME type and size in pixels."""
+
+    mime: str
+    data: str
+    width: int
+    height: int
+
+
 class Processed(BaseModel):
-    """One uploaded file, as the gateway keeps it. The text is only for PDFs."""
+    """One uploaded file, as the gateway keeps it.
+
+    text is only for PDFs. pictures are an image itself, or the first pages of a scanned
+    PDF; picture_tokens is what showing them to a vision model costs, and is part of
+    tokens.
+    """
 
     id: str
     kind: Literal["image", "pdf"]
@@ -83,11 +118,14 @@ class Processed(BaseModel):
     truncated: bool = False
     note: str | None = None
     text: str = ""
+    pictures: list[Picture] = []
+    picture_tokens: int = 0
 
     def summary(self) -> dict[str, object]:
-        """What the caller is told: everything except the text, plus the start of it."""
-        summary = self.model_dump(exclude={"text"})
+        """What the caller is told: everything except the text and pixels, plus a text preview."""
+        summary = self.model_dump(exclude={"text", "pictures"})
         summary["preview"] = " ".join(self.text[:PREVIEW_CHARACTERS].split())
+        summary["pictures"] = len(self.pictures)
         return summary
 
 
@@ -171,6 +209,78 @@ def image_tokens(width: int, height: int) -> int:
     return BASE_IMAGE_TOKENS + TOKENS_PER_TILE * tiles
 
 
+def prepare_image(
+    data: bytes, *, max_side: int, max_pixels: int
+) -> tuple[bytes, str, int, int, str | None]:
+    """Decode an image fully, shrinking it to fit max_side. CPU bound: run it in a thread.
+
+    Returns (bytes, MIME type, width, height, note). The original bytes are kept when
+    they already fit and are small, so a normal file is not re-encoded. Raises
+    AttachmentError for a file that is cut off, corrupt or too large in pixels.
+    """
+    from PIL import Image, ImageOps
+
+    claimed = image_size(data)
+    if claimed is not None and claimed[0] * claimed[1] > max_pixels:
+        raise AttachmentError(
+            f"That image is {claimed[0]}x{claimed[1]} pixels, more than the "
+            f"{max_pixels // 1_000_000} megapixel limit."
+        )
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()                       # the whole file, so a cut off one fails here
+            format_name = image.format or ""
+            width, height = image.size
+            mime = _MIME.get(format_name)
+            if mime is None:
+                raise AttachmentError(
+                    "Only PNG, JPEG, GIF, WebP and PDF files are supported.", unsupported=True
+                )
+            # A phone photo is often stored sideways with a tag saying how to turn it. A
+            # model does not read the tag, and re-encoding drops it, so turn it here.
+            turned = image.getexif().get(EXIF_ORIENTATION, 1) not in (0, 1)
+            if (max(width, height) <= max_side and len(data) <= KEEP_BYTES
+                    and not turned and format_name != "MPO"):
+                return data, mime, width, height, None
+            source = ImageOps.exif_transpose(image) if turned else image
+            width, height = source.size
+            scale = min(1.0, max_side / max(width, height))
+            size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            shrunk = source.convert("RGBA" if _has_alpha(source) else "RGB")
+            if size != (width, height):
+                shrunk = shrunk.resize(size, Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            if shrunk.mode == "RGBA":
+                shrunk.save(out, "PNG", optimize=True)
+                mime = "image/png"
+            else:
+                shrunk.save(out, "JPEG", quality=85, optimize=True)
+                mime = "image/jpeg"
+    except AttachmentError:
+        raise
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise AttachmentError(
+            "That image could not be decoded; it may be corrupt or cut off."
+        ) from exc
+    note = (
+        f"Shrunk from {width}x{height} to {size[0]}x{size[1]} to fit what a model can use."
+        if size != (width, height) else None
+    )
+    return out.getvalue(), mime, size[0], size[1], note
+
+
+def _has_alpha(image: object) -> bool:
+    mode = getattr(image, "mode", "")
+    return mode in ("RGBA", "LA", "PA") or (
+        mode == "P" and "transparency" in getattr(image, "info", {})
+    )
+
+
+def picture_of(data: bytes, mime: str, width: int, height: int) -> Picture:
+    return Picture(mime=mime, data=base64.b64encode(data).decode("ascii"), width=width,
+                   height=height)
+
+
 # --- PDFs -------------------------------------------------------------------
 
 
@@ -200,7 +310,7 @@ def read_pdf(data: bytes, *, max_pages: int, max_characters: int) -> PdfText:
         length = 0
         truncated = total > max_pages
         for page in reader.pages[:max_pages]:
-            text = (page.extract_text() or "").strip()
+            text = _CONTROL.sub("", page.extract_text() or "").strip()
             if length + len(text) > max_characters:
                 parts.append(text[: max(0, max_characters - length)])
                 truncated = True
@@ -215,6 +325,37 @@ def read_pdf(data: bytes, *, max_pages: int, max_characters: int) -> PdfText:
     return PdfText(pages=total, text=joined, truncated=truncated)
 
 
+def render_pages(
+    data: bytes, *, count: int, max_side: int
+) -> list[tuple[bytes, str, int, int]]:
+    """The first count pages of a PDF as JPEGs no larger than max_side. Thread work.
+
+    Returns an empty list if the pages cannot be drawn, so a scanned PDF that will not
+    render is still accepted and simply shows the model nothing.
+    """
+    if count <= 0:
+        return []
+    import pypdfium2 as pdfium
+
+    pages: list[tuple[bytes, str, int, int]] = []
+    try:
+        document = pdfium.PdfDocument(data)
+        try:
+            for index in range(min(count, len(document))):
+                page = document[index]
+                width, height = page.get_size()
+                scale = min(2.0, max_side / max(width, height, 1.0))
+                picture = page.render(scale=scale).to_pil().convert("RGB")
+                out = io.BytesIO()
+                picture.save(out, "JPEG", quality=80, optimize=True)
+                pages.append((out.getvalue(), "image/jpeg", picture.width, picture.height))
+        finally:
+            document.close()
+    except Exception:                              # noqa: BLE001 - any failure means no pictures
+        return pages
+    return pages
+
+
 # --- one file ---------------------------------------------------------------
 
 
@@ -225,6 +366,9 @@ async def process(
     count_tokens: TokenCounter,
     max_pages: int,
     max_characters: int,
+    max_side: int = 1568,
+    max_pixels: int = 50_000_000,
+    scan_pages: int = 3,
 ) -> Processed:
     """Work out what a file is and what it costs, or raise AttachmentError."""
     identity = file_id(data)
@@ -234,22 +378,41 @@ async def process(
         )
         tokens, exact = count_tokens(pdf.text)
         note = None
+        pictures: list[Picture] = []
+        picture_tokens = 0
         if not pdf.text:
-            note = "No text layer: this looks like a scanned PDF, so it adds no text tokens."
+            rendered = await asyncio.to_thread(
+                render_pages, data, count=min(scan_pages, pdf.pages), max_side=max_side
+            )
+            pictures = [picture_of(*page) for page in rendered]
+            picture_tokens = sum(image_tokens(p.width, p.height) for p in pictures)
+            tokens += picture_tokens
+            exact = False
+            if pictures:
+                note = (
+                    f"No text layer: this looks like a scanned PDF, so its first "
+                    f"{len(pictures)} of {pdf.pages} pages are shown to the model as images."
+                )
+            else:
+                note = "No text layer, and its pages could not be drawn, so the model sees nothing."
         elif pdf.truncated:
             note = f"Only the first {max_pages} pages or {max_characters} characters were read."
         return Processed(
             id=identity, kind="pdf", filename=filename, bytes=len(data), tokens=tokens,
-            estimated=not exact, pages=pdf.pages, truncated=pdf.truncated, note=note, text=pdf.text,
+            estimated=not exact, pages=pdf.pages, truncated=pdf.truncated, note=note,
+            text=pdf.text, pictures=pictures, picture_tokens=picture_tokens,
         )
-    size = image_size(data)
-    if size is not None:
-        width, height = size
+    if image_size(data) is not None:
+        kept, mime, width, height, shrunk = await asyncio.to_thread(
+            prepare_image, data, max_side=max_side, max_pixels=max_pixels
+        )
+        tokens = image_tokens(width, height)
         return Processed(
             id=identity, kind="image", filename=filename, bytes=len(data),
-            tokens=image_tokens(width, height), estimated=True, width=width, height=height,
-            note="Estimated with the published image tile rule; "
-            "the demo providers cannot see pixels.",
+            tokens=tokens, estimated=True, width=width, height=height,
+            note=(shrunk + " " if shrunk else "")
+            + "Token count estimated with the published image tile rule.",
+            pictures=[picture_of(kept, mime, width, height)], picture_tokens=tokens,
         )
     raise AttachmentError(
         "Only PNG, JPEG, GIF, WebP and PDF files are supported.", unsupported=True
@@ -296,7 +459,10 @@ def augment(messages: list[Message], files: list[Processed]) -> list[Message]:
     blocks = []
     for number, file in enumerate(files, start=1):
         if file.kind == "pdf":
-            body = file.text or "(no readable text)"
+            body = file.text or (
+                f"(no text layer; the first {len(file.pictures)} pages are attached as images)"
+                if file.pictures else "(no readable text)"
+            )
             header = f"[Attachment {number}: {file.filename}, PDF, {file.pages} pages]"
             blocks.append(f"{header}\n{body}")
         else:
@@ -332,7 +498,11 @@ class Attached:
 
     @property
     def image_tokens(self) -> int:
-        return sum(file.tokens for file in self.files if file.kind == "image")
+        return sum(file.picture_tokens for file in self.files)
+
+    def pictures(self) -> list[ImagePart]:
+        """Every picture to show the model, in the order the files were attached."""
+        return [ImagePart(mime=p.mime, data=p.data) for f in self.files for p in f.pictures]
 
     def listing(self) -> list[AttachmentTokens]:
         return [

@@ -131,7 +131,16 @@ async def test_process_flags_a_pdf_counted_by_the_character_rule_as_estimated() 
 async def test_process_says_when_a_pdf_has_no_text_layer() -> None:
     processed = await process(pdf([""]), "scan.pdf", count_tokens=counted,
                               max_pages=30, max_characters=1000)
-    assert processed.tokens == 0 and "scanned" in (processed.note or "")
+    # Its page is drawn as an image for the model, and that is what it costs.
+    assert "scanned" in (processed.note or "") and len(processed.pictures) == 1
+    assert processed.tokens == processed.picture_tokens > 0
+
+
+async def test_a_scanned_pdf_with_the_feature_off_shows_the_model_nothing() -> None:
+    processed = await process(pdf([""]), "scan.pdf", count_tokens=counted,
+                              max_pages=30, max_characters=1000, scan_pages=0)
+    assert processed.pictures == [] and processed.tokens == 0
+    assert "sees nothing" in (processed.note or "")
 
 
 async def test_process_says_when_a_pdf_was_cut_short() -> None:

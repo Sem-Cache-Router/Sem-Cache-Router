@@ -8,6 +8,7 @@ import httpx
 from app.config import Settings, get_settings
 from app.models import ChatCompletionRequest, Message, ProviderResponse, Usage
 from app.providers.base import LLMProvider, ProviderError
+from app.providers.vision import anthropic_content
 
 
 class AnthropicClient(LLMProvider):
@@ -43,14 +44,16 @@ class AnthropicClient(LLMProvider):
 
         system = None
         anthropic_messages: list[dict[str, Any]] = []
-        for msg in request.messages:
+        for index, msg in enumerate(request.messages):
             if msg.role == "system":
                 if system is None:
                     system = msg.content
                 else:
                     system += "\n" + msg.content
             else:
-                anthropic_messages.append({"role": msg.role, "content": msg.content})
+                anthropic_messages.append(
+                    {"role": msg.role, "content": anthropic_content(request, index, msg.content)}
+                )
 
         payload: dict[str, Any] = {
             "model": request.model,
