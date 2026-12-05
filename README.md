@@ -374,6 +374,21 @@ The first reports `"semcache_status": "miss"`, the second `"exact_hit"` with ide
 
 The token budget is not wired yet. Tier 2 and failover are off until `SEMCACHE_SEMANTIC_CACHE_ENABLED` and `SEMCACHE_SECONDARY_PROVIDER` are set, and `scripts/demo-failover.sh` shows failover running against a mock vendor API, with no keys needed.
 
+## Deploying to a server
+
+`scripts/deploy-vultr.sh` moves a server running the Compose stack to the latest `main` and proves it still works. It runs from your own machine over ssh, and the server is described by the environment, so nothing server specific is in the repository:
+
+```bash
+export DEPLOY_HOST=203.0.113.10          # the server's address
+export DEPLOY_KEY=~/.ssh/my_key          # optional
+export DEPLOY_URL=https://example.org    # where the gateway answers, default https://$DEPLOY_HOST
+scripts/deploy-vultr.sh --check          # report the commit, containers and health, change nothing
+scripts/deploy-vultr.sh                  # deploy origin/main, then smoke test
+scripts/deploy-vultr.sh --ref my-branch  # deploy a branch or tag instead
+```
+
+It refuses to restart the gateway while someone else is logged in to the server (`--force` overrides), fetches the exact ref, rebuilds only the gateway with whichever of `docker-compose.yml`, `docker-compose.override.yml` and `docker-compose.ollama.yml` exist, waits for `/health`, and then checks every console page, `/models`, and that a question asked twice is a miss and then an exact hit billing nothing. A hosted model that is rate limited during the check is reported as a warning, not a failed deploy. The observability stack is never started by it.
+
 ## Environment variables
 
 Every value is read from the environment. There are no constants in code, so a benchmark can sweep any of these without a code change.
