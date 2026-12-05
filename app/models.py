@@ -132,6 +132,11 @@ class TokenReport(BaseModel):
     verification is what checking a similar question cost: tokens spent asking a model
     whether a stored answer fits. It is billed, on a hit and on a rejection, so saved on a
     hit is the answer's tokens before that cost is taken off.
+
+    pictures is true when the prompt figure already includes the pictures the model was
+    shown, as a real provider's usage does. The gateway's own estimate for them is then left
+    out of the total, so a picture is never counted twice. Only the stub, which cannot see
+    pixels, leaves pictures false and keeps the estimate in images.
     """
 
     prompt: int
@@ -142,6 +147,7 @@ class TokenReport(BaseModel):
     saved: int
     estimated: int | None = None
     verification: int = 0
+    pictures: bool = False
     files: list[AttachmentTokens] = Field(default_factory=list)
 
 
