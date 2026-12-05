@@ -22,6 +22,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.providers.vision import sees_pictures
+
 router = APIRouter(tags=["info"])
 
 BENCHMARK = Path(__file__).resolve().parent.parent / "static" / "benchmark.json"
@@ -77,7 +79,11 @@ async def models(request: Request) -> dict[str, Any]:
     """The models the console offers, first one the default. Order is the order configured."""
     names = [name.strip() for name in request.app.state.settings.demo_models.split(",")]
     listed = list(dict.fromkeys(name for name in names if name))
-    return {"models": [{"id": name} for name in listed], "default": listed[0] if listed else None}
+    prefixes = request.app.state.settings.vision_models
+    return {
+        "models": [{"id": name, "vision": sees_pictures(name, prefixes)} for name in listed],
+        "default": listed[0] if listed else None,
+    }
 
 
 @router.get("/benchmark")
