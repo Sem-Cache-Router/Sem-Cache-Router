@@ -72,10 +72,12 @@ def test_models_lists_the_configured_models_with_the_first_as_default(
         update={"demo_models": " llama3.2:1b, qwen2.5:0.5b ,,llama3.2:1b"}
     )
     body = client.get("/models").json()
-    assert body == {"models": [{"id": "llama3.2:1b"}, {"id": "qwen2.5:0.5b"}],
+    assert body == {"models": [{"id": "llama3.2:1b", "vision": False},
+                               {"id": "qwen2.5:0.5b", "vision": False}],
                     "default": "llama3.2:1b"}
 
 
 def test_models_has_a_default_when_nothing_is_configured(client: TestClient) -> None:
     body = client.get("/models").json()
-    assert body["default"] == "gpt-4o-mini" and body["models"] == [{"id": "gpt-4o-mini"}]
+    assert body["default"] == "gpt-4o-mini"
+    assert body["models"] == [{"id": "gpt-4o-mini", "vision": True}]
