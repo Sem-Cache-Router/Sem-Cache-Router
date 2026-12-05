@@ -66,6 +66,7 @@ from app.models import (
 )
 from app.providers.base import ProviderError
 from app.providers.router import AllProvidersFailed
+from app.providers.vision import sees_pictures
 from app.router import choose_model
 from app.telemetry.request_record import RequestOutcome, breaker_state_of, record_request
 from app.telemetry.tracing import child_span, request_span
@@ -197,6 +198,7 @@ async def _serve(
     # cache key, the token estimate and the provider all see them. The question as
     # the user asked it is kept, because the semantic tier embeds that.
     attached = await _attach(state, payload)
+    _require_vision(state, payload, attached)
     payload = payload.model_copy(
         update={
             "messages": augment(payload.messages, attached.files),
@@ -279,7 +281,11 @@ async def _answer(
     if limiter is not None and reservation is not None:
         await limiter.reconcile(reservation, provider_response.usage.total_tokens)
 
-    body = _to_body(provider_response, payload.model, answered_by=routing.model)
+    # The stub cannot see pixels, so only its usage leaves the pictures out.
+    counted = bool(payload.images) and provider_response.provider != "stub"
+    body = _to_body(
+        provider_response, payload.model, answered_by=routing.model, pictures_counted=counted
+    )
     metrics.add_spend(provider_response.cost_usd)
     outcome.input_tokens = provider_response.usage.prompt_tokens
     outcome.output_tokens = provider_response.usage.completion_tokens
@@ -424,6 +430,17 @@ async def _attach(state: Any, payload: ChatCompletionRequest) -> Attached:
     )
 
 
+def _require_vision(state: Any, payload: ChatCompletionRequest, attached: Attached) -> None:
+    """Refuse a picture for a model that cannot look at one, before anything is spent."""
+    if attached.pictures() and not sees_pictures(payload.model, state.settings.vision_models):
+        raise GatewayError(
+            ErrorCode.INVALID_REQUEST,
+            f"The model {payload.model} cannot look at pictures, so it would guess. "
+            "Ask a model that can see, such as gemini-3.1-flash-lite, or remove the picture.",
+            status_code=400,
+        )
+
+
 def _question_of(messages: list[Message]) -> list[Message]:
     """What the user asked, without the instructions: the part a similar question is judged on."""
     asked = [message for message in messages if message.role != "system"]
@@ -431,10 +448,15 @@ def _question_of(messages: list[Message]) -> list[Message]:
 
 
 def _token_report(
-    usage: Usage, status: CacheStatus, attached: Attached, verification: int = 0
+    usage: Usage,
+    status: CacheStatus,
+    attached: Attached,
+    verification: int = 0,
+    pictures: bool = False,
 ) -> TokenReport:
     """What a request cost in tokens, and what the cache saved; see TokenReport."""
-    images = attached.image_tokens
+    # A provider that was shown the pictures has already counted them in its usage.
+    images = 0 if pictures else attached.image_tokens
     total = usage.total_tokens + images
     from_cache = status in (CacheStatus.EXACT_HIT, CacheStatus.SEMANTIC_HIT)
     return TokenReport(
@@ -445,6 +467,7 @@ def _token_report(
         billed=verification + (0 if from_cache else total),
         saved=total if from_cache else 0,
         verification=verification,
+        pictures=pictures,
         files=attached.listing(),
     )
 
@@ -461,7 +484,10 @@ def _respond(
     check: str | None = None,
 ) -> ChatCompletionResponse:
     """The response, with its token report, and the gateway wide token counters updated."""
-    report = _token_report(Usage.model_validate(body["usage"]), status, attached, verification)
+    report = _token_report(
+        Usage.model_validate(body["usage"]), status, attached, verification,
+        pictures=bool(body.get("semcache_pictures_counted")),
+    )
     state.metrics.record_tokens(billed=report.billed, saved=report.saved)
     return _from_cached(body, model, status, similarity=similarity, tokens=report, check=check)
 
@@ -715,7 +741,10 @@ async def _write_tier2(
 
 
 def _to_body(
-    provider_response: ProviderResponse, model: str, answered_by: str | None = None
+    provider_response: ProviderResponse,
+    model: str,
+    answered_by: str | None = None,
+    pictures_counted: bool = False,
 ) -> dict[str, Any]:
     """Render a provider reply into the OpenAI response body that gets cached.
 
@@ -729,6 +758,7 @@ def _to_body(
         "created": int(time.time()),
         "model": model,
         "semcache_answered_by": answered_by or model,
+        "semcache_pictures_counted": pictures_counted,
         "choices": [
             Choice(
                 index=0,
