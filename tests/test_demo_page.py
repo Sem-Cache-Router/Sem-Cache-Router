@@ -165,3 +165,11 @@ def test_the_receipt_and_captions_show_the_match_check() -> None:
     script = (STATIC / "js" / "try.js").read_text()
     assert 'result.check === "confirmed"' in script and 'result.check === "rejected"' in script
     assert 'trap.check === "rejected"' in (STATIC / "js" / "risks.js").read_text()
+
+
+def test_the_picker_marks_text_only_models_and_warns_when_a_picture_meets_one() -> None:
+    common = (STATIC / "js" / "common.js").read_text()
+    assert "textOnly" in common and "entry.vision === false" in common
+    assert "Your prompt and pictures" in common
+    script = (STATIC / "js" / "try.js").read_text()
+    assert "(text only)" in script and "cannot look at pictures" in script
