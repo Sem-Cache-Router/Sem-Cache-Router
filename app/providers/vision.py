@@ -13,6 +13,12 @@ from typing import Any
 from app.models import ChatCompletionRequest, ImagePart
 
 
+def sees_pictures(model: str, prefixes: str) -> bool:
+    """Whether a model is one that can look at a picture, by the name prefixes configured."""
+    name = model.lower()
+    return any(name.startswith(p.strip().lower()) for p in prefixes.split(",") if p.strip())
+
+
 def _last_user(request: ChatCompletionRequest) -> int:
     users = [i for i, m in enumerate(request.messages) if m.role == "user"]
     return users[-1] if users else len(request.messages) - 1

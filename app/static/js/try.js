@@ -1,7 +1,7 @@
 // Chat: a conversation with the gateway. Each answer says where it came from and carries a
 // receipt of the tokens it cost, and the tokens the cache kept out of the provider's bill.
 import {
-  $, LABELS, addToLog, chooseModel, chosenModel, el, footer, loadModels, mountHeader, number, ms,
+  $, LABELS, addToLog, chooseModel, chosenModel, el, footer, loadModels, mountHeader, number, ms, textOnly,
   readLog, receipt, send, toast, upload,
 } from "/static/js/common.js";
 
@@ -17,13 +17,13 @@ let burned = 0, saved = 0;
 
 loadModels().then((ids) => {
   $("model").replaceChildren(...ids.map((id) => {
-    const option = el("option", "", id);
+    const option = el("option", "", textOnly.has(id) ? `${id} (text only)` : id);
     option.value = id;
     return option;
   }));
   $("model").value = chosenModel();
 });
-$("model").addEventListener("change", (event) => chooseModel(event.target.value));
+$("model").addEventListener("change", (event) => { chooseModel(event.target.value); renderFiles(); });
 
 // --- attachments -------------------------------------------------------------
 
@@ -59,6 +59,12 @@ function renderFiles() {
     }
     return card;
   }));
+  const showsPictures = files.some((f) => f.state === "ok"
+    && (f.data.kind === "image" || /scanned/i.test(f.data.note || "")));
+  if (showsPictures && textOnly.has(chosenModel())) {
+    $("files").append(el("div", "caption",
+      `${chosenModel()} cannot look at pictures. Pick a model without "(text only)", or remove the picture.`));
+  }
 }
 
 async function addFiles(list) {

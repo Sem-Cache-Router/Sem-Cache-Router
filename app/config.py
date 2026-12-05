@@ -240,6 +240,16 @@ class Settings(BaseSettings):
     image_max_pixels: int = Field(default=50_000_000, gt=0)
     scan_pdf_pages: int = Field(default=3, ge=0)
     max_attachments: int = Field(default=5, gt=0)
+
+    # The models that can look at a picture, as name prefixes, comma separated. A picture
+    # sent to any other model is refused before a provider is called: a text only model does
+    # not error, it ignores the picture and invents an answer, and with answers shared
+    # across models that invention would be served to a model that can see. Add a local
+    # model that takes pictures (for example "bakllava") here.
+    vision_models: str = (
+        "gemini,gpt,chatgpt,o1,o3,o4,claude,llava,llama3.2-vision,gemma3,minicpm-v,"
+        "moondream,qwen2.5vl,qwen2-vl"
+    )
     max_pdf_pages: int = Field(default=30, gt=0)
     max_pdf_characters: int = Field(default=100_000, gt=0)
 

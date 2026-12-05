@@ -244,12 +244,17 @@ let model = "gpt-4o-mini";
 export const chosenModel = () => model;
 
 /* The models the gateway offers. Resolves to the list, and remembers the choice per browser. */
+// Models that cannot look at a picture, so the picker can say so.
+export const textOnly = new Set();
+
 export async function loadModels() {
   let listed = { models: [{ id: model }], default: model };
   try { listed = await getJSON("/models"); } catch (error) { /* keep the fallback */ }
   let saved = null;
   try { saved = localStorage.getItem("semcache.model"); } catch (error) { /* ignored */ }
   const ids = listed.models.map((m) => m.id);
+  textOnly.clear();
+  for (const entry of listed.models) if (entry.vision === false) textOnly.add(entry.id);
   model = ids.includes(saved) ? saved : (listed.default || ids[0] || model);
   return ids;
 }
@@ -276,7 +281,7 @@ export function receipt(tokens, status) {
   if (tokens.estimated !== null && tokens.estimated !== undefined) {
     slip.append(line("Estimated before sending", number(tokens.estimated)));
   }
-  slip.append(line("Your prompt", number(tokens.prompt)));
+  slip.append(line(tokens.pictures ? "Your prompt and pictures" : "Your prompt", number(tokens.prompt)));
   if (tokens.images) slip.append(line("Images (estimated)", number(tokens.images)));
   slip.append(line("The reply", number(tokens.completion)));
   slip.append(el("div", "rule"));
