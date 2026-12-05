@@ -30,6 +30,7 @@ group "benchmark"          run-benchmark load-test
 group "demonstrations"     demo-tier1 demo-tier2 demo-negation demo-degradation demo-hang demo-failover demo-limiter adversarial demo-all
 group "containers"         compose-up compose-down demo-persistence
 group "dashboard"          demo-grafana observability-up observability-down
+group "deploy"             deploy-vultr
 group "this list"          help
 
 echo
